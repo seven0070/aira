@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+residuals.jsonl
+.canary_staging/
+.sleep_canary_staging/
+.v47_ledger/
+adapters/
