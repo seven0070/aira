@@ -240,11 +240,12 @@ class AiraThacoOrganism:
             import torch
             from transformers import AutoModelForMultimodalLM
 
-            dtype = torch.bfloat16 if torch.cuda.is_available() else torch.float32
+            dtype = torch.bfloat16
             self._model = AutoModelForMultimodalLM.from_pretrained(
                 str(self.model_path),
                 trust_remote_code=True,
                 dtype=dtype,
+                device_map="cuda" if torch.cuda.is_available() else "cpu",
             )
             self._model.eval()
         return self._model
