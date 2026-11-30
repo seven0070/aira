@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aira"
+version = "0.1.0"
+description = "Unified Aira-THACO sovereign co-scientist organism package"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+]
+
+[project.optional-dependencies]
+omni = [
+    "torch>=2.2",
+    "transformers>=5.0",
+    "peft>=0.12",
+    "safetensors>=0.4",
+    "pillow>=10.0",
+    "soundfile>=0.12",
+]
+
+[project.scripts]
+aira = "aira.cli:main"
+
+[tool.setuptools]
+packages = ["aira"]
