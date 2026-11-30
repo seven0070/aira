@@ -62,4 +62,13 @@ if [ -f "go.mod" ] && command -v go >/dev/null 2>&1; then
   go mod download
 fi
 
-echo "Environment ready: $(rustc --version) | $(cargo --version)"
+# Install/update antigravity-multi-agent-bots (stdlib-only; skip local model server).
+BOTS_DIR="$HOME/seven0070/antigravity-multi-agent-bots"
+mkdir -p "$(dirname "$BOTS_DIR")"
+if [ -d "$BOTS_DIR/.git" ]; then
+  git -C "$BOTS_DIR" pull --ff-only --quiet || true
+else
+  git clone --quiet https://github.com/seven0070/antigravity-multi-agent-bots.git "$BOTS_DIR"
+fi
+
+echo "Environment ready: $(rustc --version) | $(cargo --version) | bots: $BOTS_DIR"
