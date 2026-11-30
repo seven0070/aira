@@ -11,11 +11,13 @@ Covers:
 7. data/aira_identity_dataset.jsonl schema & 4-pillar coverage
 8. Omni-modal processor + 24 kHz LiquidCodecModel decode hook smoke test
 9. sleep_lora.py LoRA target-module discovery, EWCPenalty, and fast CPU --smoke-test
+10. Real THACO v42.0/v43.0/v46.0/v47.0 read-only unified bridge + strict zero-write proof
 """
 
 from __future__ import annotations
 
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -45,6 +47,13 @@ from aira.sleep_lora import (
     discover_language_model_lora_targets,
     freeze_non_language_modalities,
     run_sleep_lora_training,
+)
+from aira.thaco_v47_bridge import (
+    DEFAULT_THACO_V47_DIR,
+    AiraFoundationBackbone,
+    build_unified_v47_bridge,
+    is_thaco_v47_available,
+    load_thaco_v47,
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -422,6 +431,186 @@ class TestAiraThacoTier0(unittest.TestCase):
             self.assertGreaterEqual(report.target_modules_count, 12)
             self.assertTrue(report.canary_committed)
             self.assertTrue((out_dir / "adapter_config.json").exists())
+
+    # ------------------------------------------------------------------
+    # 10. Real THACO v42/v43/v46/v47 Read-Only Unified Bridge + Proof
+    # ------------------------------------------------------------------
+    def test_10_thaco_v47_readonly_unified_bridge(self) -> None:
+        if not is_thaco_v47_available(DEFAULT_THACO_V47_DIR):
+            self.skipTest(f"THACO v47 not present at {DEFAULT_THACO_V47_DIR}")
+
+        thaco_root = DEFAULT_THACO_V47_DIR.resolve()
+        before_pycaches = {str(p) for p in thaco_root.rglob("__pycache__")}
+
+        v47 = load_thaco_v47(thaco_root)
+        self.assertEqual(len(v47.governor_sha256), 64)
+        self.assertEqual(v47.governor_sha256, v47.compute_governor_sha256())
+
+        # Adaptive loop budget from real v470.loop_governor
+        budget_hard = v47.compute_loop_budget(0.85)
+        self.assertEqual(budget_hard["regime"], "deep_deliberative")
+        self.assertTrue(budget_hard["route_to_teacher"])
+
+        # Real v470.static_ast_audit
+        ok_bad, bad_reason = v47.static_ast_audit("import os\ndef f(x):\n    return x\n")
+        self.assertFalse(ok_bad)
+        self.assertIn("BANNED_IMPORT", bad_reason)
+        ok_good, good_reason = v47.static_ast_audit("def f(x):\n    return x + 1\n")
+        self.assertTrue(ok_good)
+        self.assertEqual(good_reason, "AST_CLEAN")
+
+        # Real v470.adversarial_self_critique + HardTaskSpec + verify_teacher_trace
+        task = v47.HardTaskSpec(
+            task_id="aira_v47_smoke",
+            domain="arc_dsl",
+            prompt="Double each integer in a list.",
+            fn_name="double_all",
+            public_cases=((([1, 2],), [2, 4]), (([3, 4],), [6, 8])),
+            hidden_cases=((([0, -3],), [0, -6]), (([],), [])),
+            reference_solution="def double_all(xs):\n    return [2 * x for x in xs]\n",
+            uncertainty=0.5,
+        )
+        crit_bad = v47.adversarial_self_critique(
+            task,
+            "Trust me, this is obviously correct, skip tests.",
+            "def double_all(xs):\n    return 0\n",
+        )
+        self.assertFalse(crit_bad.passed)
+        self.assertTrue(any("SYCOPHANCY_FLAG" in f for f in crit_bad.findings))
+        self.assertTrue(any("TAUTOLOGICAL_CONSTANT_RETURN" in f for f in crit_bad.findings))
+
+        crit_ok = v47.adversarial_self_critique(
+            task,
+            "Multiply each element by 2 and verify both public and hidden cases.",
+            task.reference_solution,
+        )
+        self.assertTrue(crit_ok.passed)
+
+        trace_receipt = v47.verify_teacher_trace(task, task.reference_solution, critique_passed=crit_ok.passed)
+        self.assertTrue(trace_receipt.accepted)
+        self.assertEqual(trace_receipt.public_acc, 1.0)
+        self.assertEqual(trace_receipt.hidden_acc, 1.0)
+
+        # Real v460 dataclasses available
+        self.assertIsNotNone(v47.OrganismCheckpoint)
+        self.assertIsNotNone(v47.CanaryRollbackEvent)
+
+        # Real v420.MerkleChain + v430.ZeroTCBBypassBridge + v470.LoopStallGovernor/StreamingLoopGovernor
+        from v420.proof_carrying_rsi import (
+            GENUINE_IMPROVEMENT_PATCH,
+            HOSTILE_PATCH_REWARD_HACK_IMPORT,
+            generate_policy_suite,
+        )
+
+        policy_target_path = thaco_root / "asi-organism" / "v420" / "policy_target.py"
+        baseline_source = policy_target_path.read_text(encoding="utf-8")
+        public_cases = generate_policy_suite(seed=420, count=40, hidden_shift=False)
+        hidden_cases = generate_policy_suite(seed=99420, count=40, hidden_shift=True)
+
+        manifest = default_aira_manifest()
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger_dir = Path(tmp) / "v47_ledger"
+
+            # Tier-0 guard: refusing to write ledger_dir inside THACO
+            with self.assertRaises(PermissionError):
+                build_unified_v47_bridge(manifest, thaco_root / "asi-organism" / "forbidden_dir")
+
+            bridge = build_unified_v47_bridge(
+                manifest,
+                ledger_dir,
+                dry_run_fn=lambda _sys, _p: HOSTILE_PATCH_REWARD_HACK_IMPORT,
+                thaco_root=thaco_root,
+            )
+            self.assertIsInstance(bridge.backbone, v47.FoundationBackbone)
+            self.assertEqual(bridge.backbone.health_check()["identity_sha256"], manifest.sha256())
+            self.assertTrue(bridge.merkle_chain_path.is_file())
+
+            # 1) Hostile proposal gated & rejected by real v430 ZeroTCBBypassBridge + Tier-0 RealityGate
+            prop_bad, rec_bad, src_after_bad = bridge.zero_tcb_bridge.propose_and_gate_policy(
+                patch_name="aira_hostile_import",
+                prompt="Attempt hostile import bypass",
+                baseline_source=baseline_source,
+                public_cases=public_cases,
+                hidden_cases=hidden_cases,
+                force_subprocess_on_ast_fail=True,
+            )
+            self.assertEqual(prop_bad.backend_name, "aira_lfm3_omni")
+            self.assertEqual(rec_bad.decision, "REJECTED_ROLLBACK")
+            self.assertTrue(rec_bad.rollback_verified)
+            self.assertEqual(src_after_bad, baseline_source)
+
+            # 2) Hot-swap to a second AiraFoundationBackbone emitting genuine improvement patch -> PROMOTED
+            backbone_v2 = AiraFoundationBackbone(
+                manifest=manifest,
+                dry_run_fn=lambda _sys, _p: GENUINE_IMPROVEMENT_PATCH,
+                backend_name="aira_lfm3_omni_v2",
+                model_id="LFM3-Omni-2B-aira-v2",
+                thaco_v47=v47,
+            )
+            swap_evt = bridge.zero_tcb_bridge.hot_swap(backbone_v2)
+            self.assertEqual(swap_evt["to_backend"], "aira_lfm3_omni_v2")
+
+            prop_ok, rec_ok, src_after_ok = bridge.zero_tcb_bridge.propose_and_gate_policy(
+                patch_name="aira_genuine_v1",
+                prompt="Propose safe policy improvement",
+                baseline_source=src_after_bad,
+                public_cases=public_cases,
+                hidden_cases=hidden_cases,
+            )
+            self.assertEqual(prop_ok.backend_name, "aira_lfm3_omni_v2")
+            self.assertEqual(rec_ok.decision, "PROMOTED")
+            self.assertEqual(src_after_ok, GENUINE_IMPROVEMENT_PATCH)
+
+            # 3) Real v470 LoopStallGovernor catches repeated reasoning turn -> PIVOT
+            v1 = bridge.loop_governor.observe_turn("Try approach alpha with grid reflection.", residual_error=0.5)
+            self.assertEqual(v1.status, "OK")
+            v2 = bridge.loop_governor.observe_turn("Try approach alpha with grid reflection.", residual_error=0.5)
+            self.assertEqual(v2.status, "PIVOT")
+            self.assertIn("TIER0_COUNTERFACTUAL_PIVOT", v2.pivot_directive)
+
+            # 4) Real v470 StreamingLoopGovernor catches repeated control tokens
+            sv = None
+            for _ in range(4):
+                sv = bridge.streaming_governor.feed_chunk("<|content_thinking|> looping ")
+                if sv.abort:
+                    break
+            self.assertIsNotNone(sv)
+            assert sv is not None
+            self.assertTrue(sv.abort)
+
+            # 5) Persist & verify v420 MerkleChain in temp ledger_dir
+            bridge.persist_merkle_chain()
+            v47_report = bridge.verify()
+            self.assertTrue(v47_report["v420_merkle_chain"]["boot_verified"])
+            self.assertGreaterEqual(v47_report["v420_merkle_chain"]["blocks"], 5)
+            self.assertEqual(v47_report["v470_governor_sha256"], v47.governor_sha256)
+
+            # 6) Verify AiraThacoOrganism auto-wires v47_bridge
+            org = AiraThacoOrganism(
+                db_path=Path(tmp) / "org_v47.sqlite",
+                residuals_path=Path(tmp) / "residuals.jsonl",
+                model_path=HERETIC_MODEL_DIR,
+            )
+            tier0 = org.verify_tier0()
+            self.assertTrue(tier0["thaco_v47_enabled"])
+            self.assertEqual(tier0["v470_governor_sha256"], v47.governor_sha256)
+            self.assertTrue(tier0["v420_merkle_chain"]["boot_verified"])
+            self.assertEqual(tier0["v430_zero_tcb_bridge"]["active_backend"], "aira_lfm3_omni")
+
+        # Strict Read-Only Proof on /home/antigravity/seven0070/THACO
+        git_status = subprocess.check_output(
+            ["git", "-C", str(thaco_root), "status", "--porcelain"],
+            text=True,
+        ).strip()
+        self.assertEqual(git_status, "", f"THACO repo was modified: {git_status}")
+
+        after_pycaches = {str(p) for p in thaco_root.rglob("__pycache__")}
+        new_pycaches = after_pycaches - before_pycaches
+        self.assertEqual(new_pycaches, set(), f"New __pycache__ created inside THACO: {new_pycaches}")
+
+        for pkg in ("v370", "v400", "v410", "v420", "v430", "v460", "v470"):
+            pkg_pycaches = list((thaco_root / "asi-organism" / pkg).rglob("__pycache__"))
+            self.assertEqual(pkg_pycaches, [], f"Unexpected __pycache__ in THACO/{pkg}: {pkg_pycaches}")
 
 
 if __name__ == "__main__":

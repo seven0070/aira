@@ -41,7 +41,10 @@ def _cmd_status(args: argparse.Namespace) -> int:
         "residuals_count": len(org.residuals.read_all()),
         "model_path": str(org.model_path),
         "model_exists": org.model_path.exists(),
+        "thaco_v47_enabled": org.v47_bridge is not None,
     }
+    if org.v47_bridge is not None:
+        info.update(org.v47_bridge.verify())
     print(json.dumps(info, indent=2))
     return 0
 

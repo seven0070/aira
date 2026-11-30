@@ -9,4 +9,5 @@ dist/
 residuals.jsonl
 .canary_staging/
 .sleep_canary_staging/
+.v47_ledger/
 adapters/

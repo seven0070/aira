@@ -30,8 +30,17 @@ from .sleep_lora import (
     freeze_non_language_modalities,
     run_sleep_lora_training,
 )
+from .thaco_v47_bridge import (
+    AiraFoundationBackbone,
+    ThacoV47Modules,
+    UnifiedV47Bridge,
+    build_unified_v47_bridge,
+    is_thaco_v47_available,
+    load_thaco_v47,
+)
 
 __all__ = [
+    "AiraFoundationBackbone",
     "AiraThacoOrganism",
     "BehavioralPillar",
     "BypassCheckResult",
@@ -52,11 +61,16 @@ __all__ = [
     "ResidualsLog",
     "SleepTrainReport",
     "StallAssessment",
+    "ThacoV47Modules",
+    "UnifiedV47Bridge",
     "ZeroTCBBypassBridge",
+    "build_unified_v47_bridge",
     "default_aira_manifest",
     "discover_language_model_lora_targets",
     "freeze_non_language_modalities",
+    "is_thaco_v47_available",
     "load_thaco_modules",
+    "load_thaco_v47",
     "resolve_default_model_path",
     "run_sleep_lora_training",
 ]

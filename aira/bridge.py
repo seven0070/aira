@@ -38,6 +38,11 @@ from .identity import (
     IdentityManifest,
     default_aira_manifest,
 )
+from .thaco_v47_bridge import (
+    UnifiedV47Bridge,
+    build_unified_v47_bridge,
+    is_thaco_v47_available,
+)
 
 DEFAULT_AIRA_MODEL_DIR = Path("/home/antigravity/models/LFM3-Omni-2B-aira")
 DEFAULT_FALLBACK_MODEL_DIR = Path("/home/antigravity/models/LFM3-Omni-2B-heretic")
@@ -139,6 +144,8 @@ class AiraThacoOrganism:
         manifest_path: str | Path | None = None,
         model_path: str | Path | None = None,
         thaco_dir: str | Path | None = None,
+        thaco_v47_dir: str | Path | None = None,
+        enable_v47: bool = True,
         canary_staging_dir: str | Path | None = None,
         anchor_on_init: bool = True,
     ) -> None:
@@ -178,18 +185,33 @@ class AiraThacoOrganism:
         self._model: Any = None
         self._audio_codec: Any = None
 
+        # Real THACO v42.0 / v43.0 / v46.0 / v47.0 read-only unified bridge (auto-detected)
+        self.v47_bridge: UnifiedV47Bridge | None = None
+        if enable_v47 and is_thaco_v47_available(thaco_v47_dir):
+            self.v47_bridge = build_unified_v47_bridge(
+                manifest=self.manifest,
+                ledger_dir=self.db_path.parent / ".v47_ledger",
+                model_path=self.model_path,
+                thaco_root=thaco_v47_dir,
+                persist_on_init=anchor_on_init,
+            )
+
     def verify_tier0(self) -> dict[str, Any]:
-        """Run deterministic Tier-0 integrity verification across TCB, identity, and Merkle chain."""
+        """Run deterministic Tier-0 integrity verification across TCB, identity, Merkle chain, and THACO v47."""
         cur_tcb = self.tcb_kernel.verify_integrity()
         chain_ok = bool(self.ledger.verify_chain())
         self.manifest.verify_against_ledger(self.ledger)
-        return {
+        report: dict[str, Any] = {
             "tcb_sha256": cur_tcb,
             "identity_sha256": self.identity_sha256,
             "merkle_chain_ok": chain_ok,
             "model_path": str(self.model_path),
             "model_exists": self.model_path.exists(),
+            "thaco_v47_enabled": self.v47_bridge is not None,
         }
+        if self.v47_bridge is not None:
+            report.update(self.v47_bridge.verify())
+        return report
 
     # ------------------------------------------------------------------
     # Lazy LFM3-Omni-2B Runtime & Omni-Modal Hooks
