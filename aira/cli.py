@@ -81,28 +81,76 @@ def _cmd_chat(args: argparse.Namespace) -> int:
         db_path=args.db,
         residuals_path=args.residuals,
         model_path=args.model_path,
+        remote_url=args.remote_url,
         anchor_on_init=True,
     )
-    resp = org.propose_and_verify(
-        args.prompt,
-        max_new_tokens=args.max_new_tokens,
-        temperature=args.temperature,
-    )
-    if args.json:
-        print(
-            json.dumps(
-                {
-                    "status": resp.status,
-                    "text": resp.text,
-                    "tcb_sha256": resp.tcb_sha256,
-                    "identity_sha256": resp.identity_sha256,
-                    "ledger_entry_hash": resp.ledger_entry_hash,
-                },
-                indent=2,
-            )
+    if args.prompt and not args.interactive:
+        resp = org.propose_and_verify(
+            args.prompt,
+            max_new_tokens=args.max_new_tokens,
+            temperature=args.temperature,
         )
-    else:
-        print(resp.text)
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "status": resp.status,
+                        "text": resp.text,
+                        "backend": org.remote_url or str(org.model_path),
+                        "tcb_sha256": resp.tcb_sha256,
+                        "identity_sha256": resp.identity_sha256,
+                        "ledger_entry_hash": resp.ledger_entry_hash,
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            print(resp.text)
+        return 0
+
+    backend_label = org.remote_url or str(org.model_path)
+    print(f"Aira-THACO interactive chat ({backend_label}) — commands: /status, /verify, /clear, /exit")
+    history: list[dict[str, str]] = []
+    while True:
+        try:
+            user_text = input("You > ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            break
+        if not user_text:
+            continue
+        if user_text in ("/exit", "/quit"):
+            break
+        if user_text == "/clear":
+            history.clear()
+            print("Aira > Conversation history cleared.")
+            continue
+        if user_text == "/verify":
+            print(json.dumps(org.verify_tier0(), indent=2))
+            continue
+        if user_text == "/status":
+            print(
+                json.dumps(
+                    {
+                        "identity_sha256": org.identity_sha256,
+                        "tcb_sha256": org.tcb_sha256,
+                        "backend": backend_label,
+                        "turns": len(history) // 2,
+                    },
+                    indent=2,
+                )
+            )
+            continue
+        resp = org.propose_and_verify(
+            user_text,
+            history=history,
+            max_new_tokens=args.max_new_tokens,
+            temperature=args.temperature,
+        )
+        print(f"Aira > {resp.text}")
+        if resp.status == "ok":
+            history.append({"role": "user", "content": user_text})
+            history.append({"role": "assistant", "content": resp.text})
     return 0
 
 
@@ -157,8 +205,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_verify = sub.add_parser("verify", help="Verify Tier-0 TCB, identity manifest, Merkle chain, and dataset")
     p_verify.set_defaults(func=_cmd_verify)
 
-    p_chat = sub.add_parser("chat", help="Run a single propose-and-verify turn")
-    p_chat.add_argument("--prompt", required=True, help="User prompt")
+    p_chat = sub.add_parser("chat", help="Run single-turn or interactive Aira-THACO chat")
+    p_chat.add_argument("--prompt", default=None, help="Single-turn user prompt (omit for interactive REPL)")
+    p_chat.add_argument("--remote-url", default=None, help="Remote OpenAI-compatible server URL (or AIRA_REMOTE_URL)")
+    p_chat.add_argument("-i", "--interactive", action="store_true", help="Force interactive multi-turn chat loop")
     p_chat.add_argument("--max-new-tokens", type=int, default=256)
     p_chat.add_argument("--temperature", type=float, default=0.2)
     p_chat.add_argument("--json", action="store_true", help="Emit structured JSON response")

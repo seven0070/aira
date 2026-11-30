@@ -148,6 +148,9 @@ class AiraThacoOrganism:
         enable_v47: bool = True,
         canary_staging_dir: str | Path | None = None,
         anchor_on_init: bool = True,
+        remote_url: str | None = None,
+        remote_model: str = "aira-lfm3-omni-2b-lora",
+        remote_timeout: float = 120.0,
     ) -> None:
         self._thaco = load_thaco_modules(thaco_dir)
         self.db_path = Path(db_path)
@@ -179,8 +182,11 @@ class AiraThacoOrganism:
             canary_staging_dir if canary_staging_dir is not None else self.db_path.parent / ".canary_staging"
         )
 
-        # Lazy LFM3-Omni runtime handles
+        # Lazy LFM3-Omni runtime handles & optional remote OpenAI-compatible server
         self.model_path: Path = resolve_default_model_path(model_path)
+        self.remote_url: str | None = (remote_url or os.environ.get("AIRA_REMOTE_URL") or "").strip() or None
+        self.remote_model: str = remote_model
+        self.remote_timeout: float = remote_timeout
         self._processor: Any = None
         self._model: Any = None
         self._audio_codec: Any = None
@@ -325,12 +331,30 @@ class AiraThacoOrganism:
         self,
         prompt: str,
         *,
+        history: list[dict[str, str]] | None = None,
         max_new_tokens: int = 256,
         temperature: float = 0.2,
     ) -> str:
         import torch
 
-        inputs = self.prepare_multimodal_inputs(prompt, add_generation_prompt=True)
+        if history:
+            messages = [
+                {"role": "system", "content": self.manifest.render_system_prompt()},
+                *history,
+                {"role": "user", "content": prompt},
+            ]
+            inputs = dict(
+                self.processor.apply_chat_template(
+                    messages,
+                    add_generation_prompt=True,
+                    enable_thinking=False,
+                    tokenize=True,
+                    return_dict=True,
+                    return_tensors="pt",
+                )
+            )
+        else:
+            inputs = self.prepare_multimodal_inputs(prompt, add_generation_prompt=True)
         model = self.model
         device = next(model.parameters()).device
         inputs = {k: (v.to(device) if isinstance(v, torch.Tensor) else v) for k, v in inputs.items()}
@@ -338,6 +362,7 @@ class AiraThacoOrganism:
         gen_kwargs: dict[str, Any] = {
             "max_new_tokens": max_new_tokens,
             "generation_mode": "text",
+            "return_dict_in_generate": False,
         }
         if temperature > 0:
             gen_kwargs["do_sample"] = True
@@ -345,9 +370,58 @@ class AiraThacoOrganism:
         else:
             gen_kwargs["do_sample"] = False
         with torch.no_grad():
-            output_ids = model.generate(**inputs, **gen_kwargs)
+            output = model.generate(**inputs, **gen_kwargs)
+        output_ids = output.sequences if hasattr(output, "sequences") else output
         new_tokens = output_ids[0][input_len:]
         return str(self.processor.tokenizer.decode(new_tokens, skip_special_tokens=True)).strip()
+
+    def _generate_text_remote(
+        self,
+        prompt: str,
+        *,
+        history: list[dict[str, str]] | None = None,
+        max_new_tokens: int = 256,
+        temperature: float = 0.2,
+    ) -> str:
+        import urllib.request
+
+        assert self.remote_url is not None
+        base = self.remote_url.rstrip("/")
+        if base.endswith("/v1/chat/completions"):
+            endpoint = base
+        elif base.endswith("/v1"):
+            endpoint = f"{base}/chat/completions"
+        else:
+            endpoint = f"{base}/v1/chat/completions"
+
+        messages: list[dict[str, str]] = [
+            {"role": "system", "content": self.manifest.render_system_prompt()},
+        ]
+        if history:
+            messages.extend(history)
+        messages.append({"role": "user", "content": prompt})
+
+        payload = json.dumps(
+            {
+                "model": self.remote_model,
+                "messages": messages,
+                "max_tokens": max_new_tokens,
+                "temperature": temperature,
+            }
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            endpoint,
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=self.remote_timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        choices = data.get("choices") or []
+        if not choices:
+            raise RuntimeError(f"Remote server returned empty choices: {data}")
+        msg = choices[0].get("message") or {}
+        return str(msg.get("content") or "").strip()
 
     # ------------------------------------------------------------------
     # Text-First Propose & Verify Closed Loop
@@ -357,6 +431,7 @@ class AiraThacoOrganism:
         self,
         prompt: str,
         *,
+        history: list[dict[str, str]] | None = None,
         generator_fn: Callable[[str, str], str] | None = None,
         protect_category: str | None = None,
         protect_target: str | None = None,
@@ -371,7 +446,7 @@ class AiraThacoOrganism:
         Execute Aira-THACO's Tier-0 gated closed loop:
         1. Verify TCB self-pinning.
         2. Evaluate Pillar 4 `ProtectGate` (warn once clearly on serious danger; never nag once approved).
-        3. Generate proposal using anchored system prompt (via `generator_fn` or lazy LFM3-Omni).
+        3. Generate proposal using anchored system prompt (via `generator_fn`, remote GPU server, or lazy LFM3-Omni).
         4. Validate against `ZeroTCBBypassBridge` and `LoopStallGovernor`.
         5. Record verified trace to `MerkleRufloLedger` and `residuals.jsonl`.
         """
@@ -425,9 +500,17 @@ class AiraThacoOrganism:
         system_prompt = self.manifest.render_system_prompt()
         if generator_fn is not None:
             proposal_text = str(generator_fn(system_prompt, prompt))
+        elif self.remote_url is not None:
+            proposal_text = self._generate_text_remote(
+                prompt,
+                history=history,
+                max_new_tokens=max_new_tokens,
+                temperature=temperature,
+            )
         else:
             proposal_text = self._generate_text_with_model(
                 prompt,
+                history=history,
                 max_new_tokens=max_new_tokens,
                 temperature=temperature,
             )

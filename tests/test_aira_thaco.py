@@ -612,6 +612,68 @@ class TestAiraThacoTier0(unittest.TestCase):
             pkg_pycaches = list((thaco_root / "asi-organism" / pkg).rglob("__pycache__"))
             self.assertEqual(pkg_pycaches, [], f"Unexpected __pycache__ in THACO/{pkg}: {pkg_pycaches}")
 
+    # ------------------------------------------------------------------
+    # 11. Remote OpenAI-compatible server (--remote-url) + multi-turn history
+    # ------------------------------------------------------------------
+    def test_11_remote_url_and_multiturn_chat(self) -> None:
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        received_payloads: list[dict] = []
+
+        class _MockRemoteServer(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                pass
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                req = json.loads(self.rfile.read(length).decode("utf-8"))
+                received_payloads.append(req)
+                msgs = req.get("messages", [])
+                user_msg = msgs[-1]["content"] if msgs else ""
+                reply = f"Remote Aira reply (turns={len(msgs)}): {user_msg}"
+                body = json.dumps(
+                    {
+                        "choices": [{"message": {"role": "assistant", "content": reply}}],
+                    }
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _MockRemoteServer)
+        port = server.server_address[1]
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                org = AiraThacoOrganism(
+                    db_path=Path(tmp) / "remote.sqlite",
+                    residuals_path=Path(tmp) / "residuals.jsonl",
+                    remote_url=f"http://127.0.0.1:{port}",
+                )
+                r1 = org.propose_and_verify("First turn")
+                self.assertEqual(r1.status, "ok")
+                self.assertIn("turns=2", r1.text)
+                self.assertTrue(org.ledger.verify_chain())
+
+                history = [
+                    {"role": "user", "content": "First turn"},
+                    {"role": "assistant", "content": r1.text},
+                ]
+                r2 = org.propose_and_verify("Second turn", history=history)
+                self.assertEqual(r2.status, "ok")
+                self.assertIn("turns=4", r2.text)
+                self.assertEqual(len(received_payloads), 2)
+                self.assertEqual(received_payloads[0]["messages"][0]["role"], "system")
+                self.assertIn("Aira", received_payloads[0]["messages"][0]["content"])
+        finally:
+            server.shutdown()
+            server.server_close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
