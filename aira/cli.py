@@ -7,6 +7,7 @@ Commands:
 - `aira chat --prompt "..."`
 - `aira sleep-train [--smoke-test] ...`
 - `aira render-template [--output ...]`
+- `aira miner-ops --power-kwh 0.08 --simulate [--json]`
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from pathlib import Path
 
 from .bridge import AiraThacoOrganism, resolve_default_model_path
 from .identity import DEFAULT_MANIFEST_PATH, PINNED_IDENTITY_SHA256, IdentityManifest, default_aira_manifest
+from .miner_ops.cli import configure_miner_ops_parser, run_miner_ops_cli
 from .sleep_lora import load_verified_jsonl_dataset, run_sleep_lora_training
 
 DEFAULT_DATASET_PATH = Path(__file__).resolve().parent.parent / "data" / "aira_identity_dataset.jsonl"
@@ -230,6 +232,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_tpl.add_argument("--base-template", default=None, help="Optional upstream chat_template.jinja path")
     p_tpl.add_argument("--output", default=None, help="Optional output file path")
     p_tpl.set_defaults(func=_cmd_render_template)
+
+    p_miner = sub.add_parser("miner-ops", help="Run ASIC telemetry, Stratum v1 probe, and power-curtailment engine")
+    configure_miner_ops_parser(p_miner)
+    p_miner.set_defaults(func=run_miner_ops_cli)
 
     return parser
 
